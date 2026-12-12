@@ -5,7 +5,7 @@ In-process llama.cpp VLM inference engine for MinerU, exposing a single
 Wraps a pinned build of [llama.cpp](https://github.com/ggml-org/llama.cpp)
 (no HTTP layer, no subprocess) via the CPython Limited API.
 
-Version 0.2.0 pins llama.cpp to `86a283532072722c5f3363d37d59a874d09fa99b`
+Version 0.2.1 pins llama.cpp to `86a283532072722c5f3363d37d59a874d09fa99b`
 and uses the CPython 3.11 stable ABI. macOS source builds and wheels require
 macOS 14 or newer. Older 0.1.2 wheels retain their original upstream version
 and deployment targets.
@@ -40,11 +40,11 @@ Key build decisions (all in top-level `CMakeLists.txt`):
 
 ## CI wheels
 
-Version 0.2.0 targets five `cp311-abi3` wheels. A wheel is reused across
+Version 0.2.1 targets five `cp311-abi3` wheels. A wheel is reused across
 standard, GIL-enabled CPython 3.11–3.14, with installation tests on each
-version. Install with `python -m pip install --upgrade mineru-llama-cpp==0.2.0`,
+version. Install with `python -m pip install --upgrade mineru-llama-cpp==0.2.1`,
 or download the wheel matching your platform from the
-[0.2.0 GitHub Release](https://github.com/opendatalab/mineru-llama-cpp/releases/tag/v0.2.0).
+[0.2.1 GitHub Release](https://github.com/opendatalab/mineru-llama-cpp/releases/tag/v0.2.1).
 Previously released [0.1.5 wheels](https://github.com/opendatalab/mineru-llama-cpp/releases/tag/v0.1.5)
 retain their `cp310-abi3` tags and six-platform
 matrix; this support change applies to new builds. Validation for the new
@@ -419,3 +419,26 @@ This project's own code is licensed under the [MIT License](LICENSE).
 Commercial use, modification, and redistribution are permitted, provided
 the copyright and license notices are retained. Model weights and
 third-party components remain subject to their respective licenses.
+
+## Engine lifecycle and failure contract (0.2.1)
+
+`Engine.check_health()` reads the native decode-loop lifecycle without submitting inference.
+It returns `None` while the loop has not exited. It is a liveness snapshot, not a progress
+heartbeat: a busy or hung native call is not declared dead merely for lack of output.
+
+`EngineUnavailableError(EngineError)` means this instance's loop has definitively exited.
+`EngineClosedError(EngineUnavailableError)` means the caller explicitly closed it.
+Both reject future inference. Ordinary `EngineError` and `InvalidRequestError` concern
+individual requests and do not imply permanent engine death. Errors preserve `error_type`,
+`code`, and `details`; native loop errors include the first C++ exception type and message.
+C++ has no portable traceback here; Python traceback and adapter exception chains remain available.
+
+A catchable exception escaping the decode loop is recorded, and waiting readers stop on their
+next polling interval. `abort`, access violations, and whole-process termination remain process
+supervisor responsibilities. This library neither terminates the host nor rebuilds an engine.
+
+Cancellation of `agenerate()` waits for submitted native work to finish; work still queued in
+its executor skips inference after cancellation. Explicit `astream().aclose()` or cancellation
+also drains its worker. Use `contextlib.aclosing` when stopping asynchronous iteration early.
+Drain all requests before calling `Engine.close()`/`aclose()`; the engine belongs to its caller.
+A fatal signal discovered during draining is preserved for batch error arbitration.
