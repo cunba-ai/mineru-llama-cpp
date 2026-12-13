@@ -252,7 +252,18 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # llama 的 random_device 依赖 GLIBCXX_3.4.25；静态链接其 C++ 运行库以满足 2.28 策略的 3.4.24 上限。
     # Keep its private runtime out of the dynamic symbol table: drivers may load
     # another libstdc++, and interposed call_once TLS can cause a null call.
-    target_link_options(llama PRIVATE -static-libstdc++ "LINKER:--exclude-libs,libstdc++.a")
+    # --exclude-libs only hides symbols DEFINED BY the static libstdc++ archive. Template
+    # code that the libstdc++ headers instantiate inside llama's own objects is still
+    # exported with default visibility and is internally bound to the private runtime; the
+    # dynamic linker unifies same-named weak symbols process-wide, so those instantiations
+    # get bound to (or interpose) the copies from modules that use the shared libstdc++,
+    # and objects then cross the two C++ runtime copies (the std::regex / std::locale abort
+    # at BPE vocab load, see docs/known-issues.md). The version script makes every
+    # runtime-rooted symbol of the output local (unmatched symbols keep their default
+    # binding); tools/repair_linux_wheel.py audits the built wheel for any leftover C++
+    # runtime exports.
+    target_link_options(llama PRIVATE -static-libstdc++ "LINKER:--exclude-libs,libstdc++.a"
+        "LINKER:--version-script=${CMAKE_SOURCE_DIR}/cmake/llama_private_runtime.map")
     install(DIRECTORY "${CMAKE_SOURCE_DIR}/licenses/gcc-runtime/"
         DESTINATION "mineru_llama_cpp/licenses/gcc-runtime")
 endif()
