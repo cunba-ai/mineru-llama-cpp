@@ -1,4 +1,4 @@
-"""审计 Linux ELF 下限，修复 wheel 时保留 Vulkan loader 作为外部依赖。"""
+"""审计 Linux ELF 下限与私有 C++ 运行库符号导出，修复 wheel 时保留 Vulkan loader 作为外部依赖。"""
 
 from __future__ import annotations
 
@@ -24,21 +24,46 @@ PRIVATE_CPP_RUNTIME_SYMBOLS = frozenset(
     }
 )
 
+# 名字根：std 缩写（St/Sa/Sb/Ss/Si/So/Sd 等，均为 S+小写）或 __gnu_cxx / __cxxabiv1 源名的
+# 首段；替换后向引用（S_、S0_）不算，避免把 llama 自己嵌了 std 实参的名字误判成运行库。
+_CPP_RUNTIME_NAME_ROOT = r"(?:N?K?S[a-z]|N?K?9__gnu_cxx|N?K?10__cxxabiv1)"
 
-def inspect_runtime_exports(path: Path) -> set[str]:
-    """检查可能干扰进程共享 libstdc++ 的私有运行库状态符号。"""
+# Itanium ABI 结构判定（只看重整名本身，不展开模板实参）：符号命名的实体根在
+# std / __gnu_cxx / __cxxabiv1 —— 顶层、嵌套，或任何包装形态（typeinfo _ZTI、typeinfo 名
+# _ZTS、vtable _ZTV、VTT _ZTT、构造 vtable _ZTC、guard 变量 _ZGV、函数局部实体 _ZZ、
+# 引用临时 _ZGR、thunk _ZTh/_ZTv/_ZTc）—— 或者是 ABI 运行库 C 符号（__cxa_* / __gxx_*）
+# 与 operator new/delete。与 cmake/llama_private_runtime.map 的 local: 模式同源互审。
+CPP_RUNTIME_SYMBOL = re.compile(
+    "(?:^(?:__cxa_|__gxx_|_Znw|_Zna|_Zdl|_Zda)"  # ABI C 符号与 operator new/delete
+    "|^_Z(?:TI|TS|TV|TT|TC)" + _CPP_RUNTIME_NAME_ROOT +  # typeinfo / vtable / VTT / 构造 vtable
+    "|^_Z" + _CPP_RUNTIME_NAME_ROOT +  # 顶层或嵌套实体
+    "|^_Z(?:GV|Z|GR)+" + _CPP_RUNTIME_NAME_ROOT +  # guard / 函数局部实体 / 引用临时
+    "|^_ZT[hvc].*_" + _CPP_RUNTIME_NAME_ROOT + ")"  # 跳转到运行库成员的 thunk
+)
+
+
+def is_cpp_runtime_symbol(name: str) -> bool:
+    """按重整名结构判定符号是否属于 C++ 运行库（std / __gnu_cxx / __cxxabiv1 根）。"""
+    return bool(CPP_RUNTIME_SYMBOL.search(name))
+
+
+def _exported_symbol_names(path: Path) -> set[str]:
+    """readelf 解析动态导出符号名（GLOBAL/WEAK/UNIQUE，DEFAULT/PROTECTED，排除 UND）。"""
     symbols = subprocess.check_output(["readelf", "--dyn-syms", "--wide", str(path)], text=True)
-    exports = set()
+    names = set()
     for line in symbols.splitlines():
         fields = line.split()
         if len(fields) < 8 or fields[4] not in {"GLOBAL", "WEAK", "UNIQUE"}:
             continue
         if fields[5] not in {"DEFAULT", "PROTECTED"} or fields[6] == "UND":
             continue
-        name = fields[7].split("@", 1)[0]
-        if name in PRIVATE_CPP_RUNTIME_SYMBOLS:
-            exports.add(name)
-    return exports
+        names.add(fields[7].split("@", 1)[0])
+    return names
+
+
+def inspect_runtime_exports(path: Path) -> set[str]:
+    """检查可能干扰进程共享 libstdc++ 的私有运行库状态符号。"""
+    return _exported_symbol_names(path) & PRIVATE_CPP_RUNTIME_SYMBOLS
 
 
 def inspect_elf(path: Path) -> tuple[set[str], set[str]]:
@@ -72,11 +97,13 @@ def inspect_wheel(wheel: Path) -> tuple[dict, set[str]]:
                 if source.read(4) != b"\x7fELF":
                     continue
             needed, versions = inspect_elf(path)
+            exports = _exported_symbol_names(path)
             external.update(name for name in needed if name.startswith(GPU_RUNTIME_PREFIXES))
             report[str(path.relative_to(root))] = {
                 "needed": sorted(needed),
                 "versions": sorted(versions),
-                "runtime_exports": sorted(inspect_runtime_exports(path)),
+                "runtime_exports": sorted(exports & PRIVATE_CPP_RUNTIME_SYMBOLS),
+                "cpp_runtime_exports": sorted(name for name in exports if is_cpp_runtime_symbol(name)),
             }
     return report, external
 
@@ -86,6 +113,13 @@ def validate_report(report: dict) -> None:
     for path, info in report.items():
         if info.get("runtime_exports"):
             raise RuntimeError(f"{path} exports private C++ runtime symbols: {info['runtime_exports']}")
+        # 静态链接 libstdc++ 的 ELF（DT_NEEDED 不含 libstdc++.so.6）不得导出任何运行库
+        # 符号：头文件实例化的模板代码一旦导出，会被动态链接器与其他模块共享运行库的
+        # 同名符号归一，对象因此跨越两份运行库（BPE 词表加载的 std::regex 崩溃）。
+        exports = info.get("cpp_runtime_exports", [])
+        if exports and "libstdc++.so.6" not in info.get("needed", []):
+            preview = ", ".join(sorted(exports)[:4])
+            raise RuntimeError(f"{path} embeds a private C++ runtime but exports {len(exports)} C++ runtime symbols: {preview}")
         for prefix, maximum in (("GLIBC_", (2, 28)), ("GLIBCXX_", (3, 4, 24)), ("CXXABI_", (1, 3, 11))):
             required = [
                 tuple(map(int, value.removeprefix(prefix).split(".")))

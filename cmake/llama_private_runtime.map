@@ -1,0 +1,200 @@
+{
+  /* Makes every C++ runtime-rooted symbol of libllama LOCAL in the dynamic symbol
+     table (GNU ld version script). libllama statically links libstdc++ for the
+     manylinux_2_28 ABI floor; --exclude-libs only hides symbols defined by the
+     archive, so template code that the libstdc++ headers instantiate inside
+     llama's own objects would still be exported and unified by the dynamic linker
+     with the shared libstdc++ copies that the other wheel modules load -- objects
+     then cross the two runtime copies. See docs/known-issues.md; audited by
+     tools/repair_linux_wheel.py (an ELF embedding a private C++ runtime must not
+     export any of its symbols). No global: section on purpose -- unmatched symbols
+     keep their default binding. Patterns must stay unquoted -- GNU ld matches a
+     quoted pattern as a literal symbol name, so "foo*" hides nothing -- and one
+     per line (the audit parser in tests/test_wheel_policy.py rejects anything
+     else). */
+  local:
+    /* Itanium C++ ABI runtime C symbols and operator new / delete */
+    __cxa_*;
+    __gxx_*;
+    _Znw*;
+    _Zna*;
+    _Zdl*;
+    _Zda*;
+    /* top-level and nested entities rooted in std / __gnu_cxx / __cxxabiv1 */
+    _ZSt*;
+    _ZNS[a-z]*;
+    _ZNKS[a-z]*;
+    _ZN9__gnu_cxx*;
+    _ZNK9__gnu_cxx*;
+    _ZN10__cxxabiv1*;
+    _ZNK10__cxxabiv1*;
+    /* typeinfo, typeinfo name, vtable, VTT, construction vtable of runtime types */
+    _ZT[IVSTC]S[a-z]*;
+    _ZT[IVSTC]NS[a-z]*;
+    _ZT[IVSTC]NKS[a-z]*;
+    _ZT[IVSTC]9__gnu_cxx*;
+    _ZT[IVSTC]N9__gnu_cxx*;
+    _ZT[IVSTC]NK9__gnu_cxx*;
+    _ZT[IVSTC]10__cxxabiv1*;
+    _ZT[IVSTC]N10__cxxabiv1*;
+    _ZT[IVSTC]NK10__cxxabiv1*;
+    _ZT[IVSTC]St*;
+    /* guard variables, function-local entities and reference temporaries of runtime entities */
+    _ZGVS[a-z]*;
+    _ZGVNS[a-z]*;
+    _ZGVNKS[a-z]*;
+    _ZGV9__gnu_cxx*;
+    _ZGVN9__gnu_cxx*;
+    _ZGVNK9__gnu_cxx*;
+    _ZGV10__cxxabiv1*;
+    _ZGVN10__cxxabiv1*;
+    _ZGVNK10__cxxabiv1*;
+    _ZGVSt*;
+    _ZGVZS[a-z]*;
+    _ZGVZNS[a-z]*;
+    _ZGVZNKS[a-z]*;
+    _ZGVZ9__gnu_cxx*;
+    _ZGVZN9__gnu_cxx*;
+    _ZGVZNK9__gnu_cxx*;
+    _ZGVZ10__cxxabiv1*;
+    _ZGVZN10__cxxabiv1*;
+    _ZGVZNK10__cxxabiv1*;
+    _ZGVZSt*;
+    _ZGVZZS[a-z]*;
+    _ZGVZZNS[a-z]*;
+    _ZGVZZNKS[a-z]*;
+    _ZGVZZ9__gnu_cxx*;
+    _ZGVZZN9__gnu_cxx*;
+    _ZGVZZNK9__gnu_cxx*;
+    _ZGVZZ10__cxxabiv1*;
+    _ZGVZZN10__cxxabiv1*;
+    _ZGVZZNK10__cxxabiv1*;
+    _ZGVZZSt*;
+    _ZGVZZZS[a-z]*;
+    _ZGVZZZNS[a-z]*;
+    _ZGVZZZNKS[a-z]*;
+    _ZGVZZZ9__gnu_cxx*;
+    _ZGVZZZN9__gnu_cxx*;
+    _ZGVZZZNK9__gnu_cxx*;
+    _ZGVZZZ10__cxxabiv1*;
+    _ZGVZZZN10__cxxabiv1*;
+    _ZGVZZZNK10__cxxabiv1*;
+    _ZGVZZZSt*;
+    _ZZS[a-z]*;
+    _ZZNS[a-z]*;
+    _ZZNKS[a-z]*;
+    _ZZ9__gnu_cxx*;
+    _ZZN9__gnu_cxx*;
+    _ZZNK9__gnu_cxx*;
+    _ZZ10__cxxabiv1*;
+    _ZZN10__cxxabiv1*;
+    _ZZNK10__cxxabiv1*;
+    _ZZSt*;
+    _ZZZS[a-z]*;
+    _ZZZNS[a-z]*;
+    _ZZZNKS[a-z]*;
+    _ZZZ9__gnu_cxx*;
+    _ZZZN9__gnu_cxx*;
+    _ZZZNK9__gnu_cxx*;
+    _ZZZ10__cxxabiv1*;
+    _ZZZN10__cxxabiv1*;
+    _ZZZNK10__cxxabiv1*;
+    _ZZZSt*;
+    _ZZZZS[a-z]*;
+    _ZZZZNS[a-z]*;
+    _ZZZZNKS[a-z]*;
+    _ZZZZ9__gnu_cxx*;
+    _ZZZZN9__gnu_cxx*;
+    _ZZZZNK9__gnu_cxx*;
+    _ZZZZ10__cxxabiv1*;
+    _ZZZZN10__cxxabiv1*;
+    _ZZZZNK10__cxxabiv1*;
+    _ZZZZSt*;
+    _ZZZZZS[a-z]*;
+    _ZZZZZNS[a-z]*;
+    _ZZZZZNKS[a-z]*;
+    _ZZZZZ9__gnu_cxx*;
+    _ZZZZZN9__gnu_cxx*;
+    _ZZZZZNK9__gnu_cxx*;
+    _ZZZZZ10__cxxabiv1*;
+    _ZZZZZN10__cxxabiv1*;
+    _ZZZZZNK10__cxxabiv1*;
+    _ZZZZZSt*;
+    _ZGRS[a-z]*;
+    _ZGRNS[a-z]*;
+    _ZGRNKS[a-z]*;
+    _ZGR9__gnu_cxx*;
+    _ZGRN9__gnu_cxx*;
+    _ZGRNK9__gnu_cxx*;
+    _ZGR10__cxxabiv1*;
+    _ZGRN10__cxxabiv1*;
+    _ZGRNK10__cxxabiv1*;
+    _ZGRSt*;
+    _ZGRZS[a-z]*;
+    _ZGRZNS[a-z]*;
+    _ZGRZNKS[a-z]*;
+    _ZGRZ9__gnu_cxx*;
+    _ZGRZN9__gnu_cxx*;
+    _ZGRZNK9__gnu_cxx*;
+    _ZGRZ10__cxxabiv1*;
+    _ZGRZN10__cxxabiv1*;
+    _ZGRZNK10__cxxabiv1*;
+    _ZGRZSt*;
+    _ZGRZZS[a-z]*;
+    _ZGRZZNS[a-z]*;
+    _ZGRZZNKS[a-z]*;
+    _ZGRZZ9__gnu_cxx*;
+    _ZGRZZN9__gnu_cxx*;
+    _ZGRZZNK9__gnu_cxx*;
+    _ZGRZZ10__cxxabiv1*;
+    _ZGRZZN10__cxxabiv1*;
+    _ZGRZZNK10__cxxabiv1*;
+    _ZGRZZSt*;
+    _ZGRZZZS[a-z]*;
+    _ZGRZZZNS[a-z]*;
+    _ZGRZZZNKS[a-z]*;
+    _ZGRZZZ9__gnu_cxx*;
+    _ZGRZZZN9__gnu_cxx*;
+    _ZGRZZZNK9__gnu_cxx*;
+    _ZGRZZZ10__cxxabiv1*;
+    _ZGRZZZN10__cxxabiv1*;
+    _ZGRZZZNK10__cxxabiv1*;
+    _ZGRZZZSt*;
+    _ZZ_ZZS[a-z]*;
+    _ZZ_ZZNS[a-z]*;
+    _ZZ_ZZNKS[a-z]*;
+    _ZZ_ZZ9__gnu_cxx*;
+    _ZZ_ZZN9__gnu_cxx*;
+    _ZZ_ZZNK9__gnu_cxx*;
+    _ZZ_ZZ10__cxxabiv1*;
+    _ZZ_ZZN10__cxxabiv1*;
+    _ZZ_ZZNK10__cxxabiv1*;
+    _ZZ_ZZSt*;
+    _ZZ_ZZ_ZZS[a-z]*;
+    _ZZ_ZZ_ZZNS[a-z]*;
+    _ZZ_ZZ_ZZNKS[a-z]*;
+    _ZZ_ZZ_ZZ9__gnu_cxx*;
+    _ZZ_ZZ_ZZN9__gnu_cxx*;
+    _ZZ_ZZ_ZZNK9__gnu_cxx*;
+    _ZZ_ZZ_ZZ10__cxxabiv1*;
+    _ZZ_ZZ_ZZN10__cxxabiv1*;
+    _ZZ_ZZ_ZZNK10__cxxabiv1*;
+    _ZZ_ZZ_ZZSt*;
+    _ZZ_ZZ_ZZ_ZZS[a-z]*;
+    _ZZ_ZZ_ZZ_ZZNS[a-z]*;
+    _ZZ_ZZ_ZZ_ZZNKS[a-z]*;
+    _ZZ_ZZ_ZZ_ZZ9__gnu_cxx*;
+    _ZZ_ZZ_ZZ_ZZN9__gnu_cxx*;
+    _ZZ_ZZ_ZZ_ZZNK9__gnu_cxx*;
+    _ZZ_ZZ_ZZ_ZZ10__cxxabiv1*;
+    _ZZ_ZZ_ZZ_ZZN10__cxxabiv1*;
+    _ZZ_ZZ_ZZ_ZZNK10__cxxabiv1*;
+    _ZZ_ZZ_ZZ_ZZSt*;
+    /* thunks to runtime member functions */
+    _ZT[hvc]*_NS[a-z]*;
+    _ZT[hvc]*_NKS[a-z]*;
+    _ZT[hvc]*_N9__gnu_cxx*;
+    _ZT[hvc]*_NK9__gnu_cxx*;
+    _ZT[hvc]*_N10__cxxabiv1*;
+    _ZT[hvc]*_NK10__cxxabiv1*;
+};
