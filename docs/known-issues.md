@@ -1,5 +1,38 @@
 # Known Issues
 
+## Linux: abort while loading a BPE-tokenizer model (std::regex crosses two C++ runtimes)
+
+On Linux, loading a model with a BPE tokenizer (for example Unlimited-OCR-2)
+through the packaged `llama-server` aborts shortly after
+`load_model: loading model` with `free(): invalid size` (SIGABRT), and the
+`POST` caller only sees a startup failure. Models without the BPE path
+(MiniCPM-OCR, Jev) load fine with the same binary; the host libstdc++ version
+and the GPU path are irrelevant, and Windows is unaffected.
+
+`libllama` statically links libstdc++ (see the Linux runtime collisions section
+below for the ABI-floor motivation). `-static-libstdc++` with
+`--exclude-libs` only hides symbols defined by the static archive; template
+code that the libstdc++ headers instantiate inside llama's own objects (797
+symbols in the 0.2.1 Linux x86_64 wheel: `std::vector` members,
+`std::__detail` regex internals, `_Function_handler`, `_Hashtable`, typeinfo,
+vtables, guard variables, thunks) is still exported with default visibility.
+The dynamic linker unifies same-named weak symbols process-wide, so those
+instantiations get bound to the shared libstdc++ copies used by
+`libllama-common` / `libllama-server-impl`, and objects cross the two C++
+runtime copies. `std::regex` construction/destruction inside
+`unicode_regex_split` then deletes an object that belongs to the private
+runtime. This is the same root cause as the runtime-collision crashes
+described below, with `std::regex` / `std::locale` as the trigger instead of
+`std::call_once`.
+
+The fix links `libllama` with a GNU ld version script
+(`cmake/llama_private_runtime.map`) that makes every C++ runtime-rooted symbol
+of the output local (llama's own API, including templates over std types, stays
+exported), and the wheel audit (`tools/repair_linux_wheel.py`) now rejects any
+ELF that embeds a private C++ runtime yet still exports one of its symbols.
+Like the earlier collision fixes, this requires a rebuilt wheel; no Python-only
+change fixes an already installed binary.
+
 ## Linux runtime collisions and closing immediately after construction
 
 The 0.1.3 Linux binaries can crash during optional GPU driver initialization,
@@ -15,6 +48,8 @@ CPU compute backends, preserving CPU variant selection and optional BLAS;
 they do not probe GPU runtimes or the generic `GGML_BACKEND_PATH` plugin.
 Auto and explicit GPU requests retain normal discovery. GPU backends already
 registered by an earlier Engine are not unloaded when a CPU Engine is created.
+Header-instantiated template symbols were later found to leak through
+`--exclude-libs` as well and are covered by the std::regex section above.
 
 Independently, immediate `close()` after construction can race with the native
 loop thread. A delayed `start_loop()` previously overwrote an earlier stop request.
