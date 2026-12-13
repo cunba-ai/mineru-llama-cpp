@@ -3,7 +3,9 @@
 import fnmatch
 import importlib
 import re
+import shutil
 import struct
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -221,15 +223,26 @@ HERE = Path(__file__).resolve().parents[1]
 
 
 def _local_patterns(text):
-    """解析 GNU ld 版本脚本：剥注释后取唯一 local: 块内的带引号模式，形态异常抛 ValueError。"""
+    """解析 GNU ld 版本脚本：剥注释后取唯一 local: 块内每行一个的裸模式，形态异常抛 ValueError。"""
     text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
     blocks = re.findall(r"local:\s*(.*?)(?:\bglobal:|\};)", text, flags=re.S)
     if len(blocks) != 1:
         raise ValueError(f"expected exactly one local: block, got {len(blocks)}")
-    patterns = re.findall(r'"([^"]+)"\s*;', blocks[0])
-    leftover = re.sub(r'"[^"]+"\s*;', "", blocks[0]).strip()
-    if not patterns or leftover:
-        raise ValueError("version script local: block must contain only quoted patterns")
+    patterns = []
+    for line in blocks[0].splitlines():
+        entry = line.strip()
+        if not entry:
+            continue
+        if not entry.endswith(";"):
+            raise ValueError("every local: pattern must end with a semicolon")
+        pattern = entry[:-1].strip()
+        if not pattern or ";" in pattern:
+            raise ValueError("every local: pattern line must hold exactly one pattern")
+        if any(character.isspace() or character == '"' for character in pattern):
+            raise ValueError("local: patterns must be unquoted globs, one per line")
+        patterns.append(pattern)
+    if not patterns:
+        raise ValueError("version script local: block must contain at least one pattern")
     return patterns
 
 
@@ -343,18 +356,83 @@ def test_version_script_patterns_match_classifier_corpus(wheel_tools):
 @pytest.mark.parametrize(
     "script, message",
     [
-        ("{\n  global:\n    \"keep\";\n};", "expected exactly one"),
-        ("{\n  local:\n    \"a\";\n};\n{\n  local:\n    \"b\";\n};", "expected exactly one"),
-        ("{\n  local:\n  unquoted;\n};", "only quoted patterns"),
-        ("{\n  local:\n    \"a\";\n    junk;\n};", "only quoted patterns"),
-        ("{\n  local:\n};", "only quoted patterns"),
+        ("{\n  global:\n    keep;\n};", "expected exactly one"),
+        ("{\n  local:\n    a*;\n};\n{\n  local:\n    b*;\n};", "expected exactly one"),
+        # GNU ld matches a quoted pattern as a literal symbol name, so a quoted glob hides nothing
+        ('{\n  local:\n    "*";\n};', "must be unquoted globs"),
+        ('{\n  local:\n    _ZSt*;\n    "junk*";\n};', "must be unquoted globs"),
+        ("{\n  local:\n    _ZSt* extra;\n};", "must be unquoted globs"),
+        ("{\n  local:\n    _ZSt*\n};", "must end with a semicolon"),
+        ("{\n  local:\n    ;\n};", "exactly one pattern"),
+        ("{\n  local:\n    _ZSt*;;\n};", "exactly one pattern"),
+        ("{\n  local:\n};", "at least one pattern"),
     ],
-    ids=["no-local-block", "two-local-blocks", "unquoted-only", "quoted-plus-junk", "empty-local-block"],
+    ids=[
+        "no-local-block",
+        "two-local-blocks",
+        "quoted-pattern",
+        "quoted-pattern-after-valid",
+        "two-patterns-on-one-line",
+        "missing-semicolon",
+        "empty-pattern-line",
+        "double-semicolon",
+        "empty-local-block",
+    ],
 )
 def test_local_pattern_parser_rejects_malformed_scripts(script, message):
-    """解析器对零/多 local: 块、未加引号残余或空 local: 块抛 ValueError。"""
+    """解析器对零/多 local: 块、带引号模式、一行多模式、空模式行、缺分号或空 local: 块抛 ValueError。"""
     with pytest.raises(ValueError, match=message):
         _local_patterns(script)
+
+
+def test_local_pattern_parser_reads_bare_globs_and_skips_comments():
+    """合法脚本解析出裸模式列表，块内注释与空行被忽略。"""
+    script = '{\n  local:\n    /* std */\n    _ZSt*;\n\n    a[b]?;\n};'
+    assert _local_patterns(script) == ["_ZSt*", "a[b]?"]
+
+
+HAS_GNU_LD = sys.platform == "linux" and all(shutil.which(tool) for tool in ("g++", "nm"))
+
+
+@pytest.mark.skipif(not HAS_GNU_LD, reason="needs the GNU link editor; only Linux jobs run the real link")
+def test_version_script_hides_runtime_symbols_at_link_time(wheel_tools, tmp_path):
+    """真链接契约：仓库的版本脚本让头文件实例化的运行库符号从导出表消失，自有符号保留。
+    匹配语义由 ld 决定——带引号的模式按字面量匹配、不通配——Python 侧的 fnmatch 互审代替不了它。"""
+    _, repair = wheel_tools
+    source = tmp_path / "probe.cpp"
+    source.write_text(
+        "#include <map>\n#include <regex>\n#include <string>\n#include <vector>\n"
+        'extern "C" int llama_probe() { return 1; }\n'
+        "bool probe_regex(const std::string& s) {\n"
+        '    static const std::regex re("a+b+");\n'
+        "    std::smatch m;\n"
+        "    return std::regex_search(s, m, re);\n"
+        "}\n"
+        "std::vector<std::string> probe_vec(std::map<int, std::string>& m) {\n"
+        "    std::vector<std::string> v;\n"
+        "    for (auto& kv : m) v.push_back(kv.second);\n"
+        "    return v;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    def exported_names(*linker_options):
+        library = tmp_path / f"probe{len(linker_options)}.so"
+        command = ["g++", "-std=c++17", "-O0", "-fPIC", "-shared", str(source), *linker_options, "-o", str(library)]
+        subprocess.run(command, check=True)
+        # nm on purpose, not the audit's readelf parser: this test cross-checks the audit's verdict.
+        listing = subprocess.check_output(["nm", "-D", "--defined-only", str(library)], text=True)
+        return {line.split()[-1].split("@")[0] for line in listing.splitlines()}
+
+    def runtime(exported):
+        return {name for name in exported if repair.is_cpp_runtime_symbol(name)}
+
+    # The probe must export header-instantiated runtime symbols on its own, otherwise the check is vacuous.
+    assert runtime(exported_names()), "the probe does not export any runtime symbol"
+    scripted = exported_names(f"-Wl,--version-script={HERE / 'cmake' / 'llama_private_runtime.map'}")
+    assert "llama_probe" in scripted
+    assert any("probe_vec" in name for name in scripted), "llama-style symbols over std types must stay exported"
+    assert not runtime(scripted), sorted(runtime(scripted))[:5]
 
 
 def test_linux_block_links_private_runtime_version_script():
